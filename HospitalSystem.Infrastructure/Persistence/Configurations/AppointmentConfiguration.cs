@@ -19,8 +19,9 @@ public class AppointmentConfiguration : IEntityTypeConfiguration<Appointment>
         builder.Property(a => a.Notes).HasMaxLength(2000);
         builder.Property(a => a.CreatedAt).IsRequired();
         builder.Property(a => a.UpdatedAt).IsRequired();
-
-        builder.HasIndex(a => new { a.DoctorId, a.AppointmentDate, a.StartTime });
+        builder.HasIndex(a => new { a.DoctorId, a.AppointmentDate, a.StartTime })
+               .IsUnique()
+               .HasDatabaseName("IX_Appointments_Doctor_Date_Time");
 
         builder.HasOne(a => a.Patient)
             .WithMany(p => p.Appointments)

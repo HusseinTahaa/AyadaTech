@@ -42,6 +42,8 @@ public class ReceptionistsController : ApiControllerBase
         [FromBody] CreateReceptionistRequest request,
         CancellationToken cancellationToken)
     {
+
+
         var result = await _receptionistService.CreateAsync(request, cancellationToken);
         return OkResponse(result, "Receptionist created.");
     }

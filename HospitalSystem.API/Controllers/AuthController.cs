@@ -22,6 +22,24 @@ public class AuthController : ApiControllerBase
         var result = await _authService.LoginAsync(request, cancellationToken);
         return OkResponse(result, "Login successful.");
     }
+    [HttpPost("change-password")]
+    [AllowAnonymous]
+    public async Task<ActionResult<ApiResponse<string>>> ChangePassword(
+        [FromBody] ChangePasswordRequest request,
+        CancellationToken cancellationToken)
+    {
+        await _authService.ChangePasswordAsync(request, cancellationToken);
+        return OkResponse("Password changed successfully. You can now login.", "Success");
+    }
+    [HttpPost("reset-password/{userId}")]
+    [Authorize(Roles = "Admin")] 
+    public async Task<ActionResult<ApiResponse<ResetPasswordResponse>>> ResetPassword(
+        Guid userId,
+        CancellationToken cancellationToken)
+    {
+        var result = await _authService.ResetPasswordAsync(userId, cancellationToken);
+        return OkResponse(result, "Password has been reset to a temporary one.");
+    }
 
     [HttpPost("register")]
     [Authorize(Roles = "Admin")]

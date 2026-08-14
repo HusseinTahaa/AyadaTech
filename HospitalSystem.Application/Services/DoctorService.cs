@@ -22,16 +22,49 @@ public class DoctorService : IDoctorService
     public async Task<DoctorResponse> CreateAsync(CreateDoctorRequest request, CancellationToken cancellationToken = default)
     {
         await EnsureDepartmentExists(request.DepartmentId, cancellationToken);
-        await EnsureEmailUnique(request.Email, cancellationToken);
+        string tempPassword = "12345";
+        var users = await _unitOfWork.Users.GetAllAsync(cancellationToken);
+        var existingUser = users.FirstOrDefault(u =>
+            u.Email.Equals(request.Email, StringComparison.OrdinalIgnoreCase));
 
-        var user = User.Create(request.Email, _passwordHasher.Hash(request.Password), UserRole.Doctor);
+        if (existingUser is not null)
+        {
+            if (existingUser.IsActive || existingUser.Role != UserRole.Doctor)
+                throw new ValidationException("Email is already registered.");
+
+            var doctors = await _unitOfWork.Doctors.GetAllAsync(cancellationToken);
+            var doctor = doctors.FirstOrDefault(d => d.UserId == existingUser.Id)
+                ?? throw new ValidationException("Email is already registered.");
+
+            existingUser.Activate();
+            existingUser.UpdatePassword(_passwordHasher.Hash(tempPassword));
+            doctor.Activate();
+            doctor.Update(request.FullName, request.Specialization, request.Phone);
+            doctor.AssignToDepartment(request.DepartmentId);
+
+            var existingSchedules = await _unitOfWork.DoctorSchedules.GetAllAsync(cancellationToken);
+            foreach (var schedule in existingSchedules.Where(s => s.DoctorId == doctor.Id && s.IsActive))
+            {
+                schedule.Deactivate();
+                await _unitOfWork.DoctorSchedules.UpdateAsync(schedule, cancellationToken);
+            }
+
+            await _unitOfWork.Users.UpdateAsync(existingUser, cancellationToken);
+            await _unitOfWork.Doctors.UpdateAsync(doctor, cancellationToken);
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+            await ApplyDefaultDateSchedulesToDoctorAsync(doctor.Id, cancellationToken);
+            return await MapDoctorAsync(doctor, cancellationToken);
+        }
+
+        var user = User.Create(request.Email, _passwordHasher.Hash(tempPassword), UserRole.Doctor);
         await _unitOfWork.Users.AddAsync(user, cancellationToken);
 
-        var doctor = Doctor.Create(user.Id, request.DepartmentId, request.FullName, request.Specialization, request.Phone);
-        await _unitOfWork.Doctors.AddAsync(doctor, cancellationToken);
+        var newDoctor = Doctor.Create(user.Id, request.DepartmentId, request.FullName, request.Specialization, request.Phone);
+        await _unitOfWork.Doctors.AddAsync(newDoctor, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+        await ApplyDefaultDateSchedulesToDoctorAsync(newDoctor.Id, cancellationToken);
 
-        return await MapDoctorAsync(doctor, cancellationToken);
+        return await MapDoctorAsync(newDoctor, cancellationToken);
     }
 
     public async Task<DoctorResponse> UpdateAsync(Guid id, UpdateDoctorRequest request, CancellationToken cancellationToken = default)
@@ -55,6 +88,17 @@ public class DoctorService : IDoctorService
 
         doctor.Deactivate();
         await _unitOfWork.Doctors.UpdateAsync(doctor, cancellationToken);
+
+        var user = await _unitOfWork.Users.GetByIdAsync(doctor.UserId, cancellationToken);
+        user?.Deactivate();
+
+        var schedules = await _unitOfWork.DoctorSchedules.GetAllAsync(cancellationToken);
+        foreach (var schedule in schedules.Where(s => s.DoctorId == id && s.IsActive))
+        {
+            schedule.Deactivate();
+            await _unitOfWork.DoctorSchedules.UpdateAsync(schedule, cancellationToken);
+        }
+
         await _unitOfWork.SaveChangesAsync(cancellationToken);
     }
 
@@ -70,7 +114,9 @@ public class DoctorService : IDoctorService
         int pageSize = 10,
         CancellationToken cancellationToken = default)
     {
-        var doctors = await _unitOfWork.Doctors.GetAllAsync(cancellationToken);
+        var doctors = (await _unitOfWork.Doctors.GetAllAsync(cancellationToken))
+            .Where(d => d.IsActive)
+            .ToList();
         var mapped = new List<DoctorResponse>();
         foreach (var doctor in doctors)
             mapped.Add(await MapDoctorAsync(doctor, cancellationToken));
@@ -102,27 +148,64 @@ public class DoctorService : IDoctorService
         _ = await _unitOfWork.Doctors.GetByIdAsync(doctorId, cancellationToken)
             ?? throw new NotFoundException("Doctor not found.");
 
-        var existing = await _unitOfWork.DoctorSchedules.GetAllAsync(cancellationToken);
-        foreach (var schedule in existing.Where(s => s.DoctorId == doctorId))
+        await UpsertDoctorSchedulesAsync(doctorId, request.Schedules, cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<DoctorScheduleResponse>> GetDefaultScheduleAsync(CancellationToken cancellationToken = default)
+    {
+        var schedules = await _unitOfWork.DefaultDoctorSchedules.GetAllAsync(cancellationToken);
+        return schedules
+            .Where(s => s.IsActive)
+            .Select(s => new DoctorScheduleResponse(s.Id, s.DayOfWeek, s.StartTime, s.EndTime, s.AppointmentDurationMinutes, s.IsActive))
+            .ToList();
+    }
+
+    public async Task SetDefaultScheduleAsync(SetDoctorScheduleRequest request, CancellationToken cancellationToken = default)
+    {
+        var existing = (await _unitOfWork.DefaultDoctorSchedules.GetAllAsync(cancellationToken)).ToList();
+        var requestedDays = request.Schedules.Select(s => s.DayOfWeek).ToHashSet();
+
+        foreach (var schedule in existing.Where(s => !requestedDays.Contains(s.DayOfWeek)))
         {
             schedule.Deactivate();
-            await _unitOfWork.DoctorSchedules.UpdateAsync(schedule, cancellationToken);
+            await _unitOfWork.DefaultDoctorSchedules.UpdateAsync(schedule, cancellationToken);
         }
 
         foreach (var item in request.Schedules)
         {
-            if (item.StartTime >= item.EndTime)
-                throw new ValidationException("Start time must be before end time.");
+            ValidateScheduleItem(item);
 
-            if (item.AppointmentDurationMinutes is < 10 or > 120)
-                throw new ValidationException("Appointment duration must be between 10 and 120 minutes.");
-
-            var schedule = DoctorSchedule.Create(
-                doctorId, item.DayOfWeek, item.StartTime, item.EndTime, item.AppointmentDurationMinutes);
-            await _unitOfWork.DoctorSchedules.AddAsync(schedule, cancellationToken);
+            var schedule = existing.FirstOrDefault(s => s.DayOfWeek == item.DayOfWeek);
+            if (schedule is not null)
+            {
+                schedule.Update(item.StartTime, item.EndTime, item.AppointmentDurationMinutes);
+                schedule.Activate();
+                await _unitOfWork.DefaultDoctorSchedules.UpdateAsync(schedule, cancellationToken);
+            }
+            else
+            {
+                var newSchedule = DefaultDoctorSchedule.Create(
+                    item.DayOfWeek, item.StartTime, item.EndTime, item.AppointmentDurationMinutes);
+                await _unitOfWork.DefaultDoctorSchedules.AddAsync(newSchedule, cancellationToken);
+            }
         }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task ApplyDefaultScheduleToAllDoctorsAsync(CancellationToken cancellationToken = default)
+    {
+        var defaultSchedules = await BuildDefaultScheduleRequestAsync(cancellationToken);
+        if (defaultSchedules.Schedules.Count == 0)
+            throw new ValidationException("No default schedule configured.");
+
+        var doctors = (await _unitOfWork.Doctors.GetAllAsync(cancellationToken))
+            .Where(d => d.IsActive)
+            .ToList();
+
+        foreach (var doctor in doctors)
+            await SetScheduleAsync(doctor.Id, defaultSchedules, cancellationToken);
     }
 
     public async Task<IReadOnlyList<DoctorScheduleResponse>> GetSchedulesAsync(Guid doctorId, CancellationToken cancellationToken = default)
@@ -135,6 +218,264 @@ public class DoctorService : IDoctorService
             .Where(s => s.DoctorId == doctorId && s.IsActive)
             .Select(s => new DoctorScheduleResponse(s.Id, s.DayOfWeek, s.StartTime, s.EndTime, s.AppointmentDurationMinutes, s.IsActive))
             .ToList();
+    }
+
+    public async Task<IReadOnlyList<DoctorDateScheduleResponse>> GetDefaultDateSchedulesAsync(
+        DateOnly? from = null,
+        DateOnly? to = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (from.HasValue && to.HasValue && to.Value < from.Value)
+            throw new ValidationException("'to' date must be on or after 'from' date.");
+
+        var schedules = await _unitOfWork.DefaultDoctorDateSchedules.GetAllAsync(cancellationToken);
+        return schedules
+            .Where(s => s.IsActive
+                && (!from.HasValue || s.ScheduleDate >= from.Value)
+                && (!to.HasValue || s.ScheduleDate <= to.Value))
+            .OrderBy(s => s.ScheduleDate)
+            .Select(MapDefaultDateSchedule)
+            .ToList();
+    }
+
+    public async Task<DoctorDateScheduleResponse> SetDefaultDateScheduleAsync(
+        SetDoctorDateScheduleRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateDateScheduleRequest(request);
+
+        var existing = (await _unitOfWork.DefaultDoctorDateSchedules.GetAllAsync(cancellationToken))
+            .FirstOrDefault(s => s.ScheduleDate == request.Date);
+
+        if (existing is not null)
+        {
+            existing.Update(request.StartTime, request.EndTime, request.AppointmentDurationMinutes);
+            existing.Activate();
+            await _unitOfWork.DefaultDoctorDateSchedules.UpdateAsync(existing, cancellationToken);
+        }
+        else
+        {
+            existing = DefaultDoctorDateSchedule.Create(
+                request.Date, request.StartTime, request.EndTime, request.AppointmentDurationMinutes);
+            await _unitOfWork.DefaultDoctorDateSchedules.AddAsync(existing, cancellationToken);
+        }
+
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        return MapDefaultDateSchedule(existing);
+    }
+
+    public async Task RemoveDefaultDateScheduleAsync(DateOnly date, CancellationToken cancellationToken = default)
+    {
+        var existing = (await _unitOfWork.DefaultDoctorDateSchedules.GetAllAsync(cancellationToken))
+            .FirstOrDefault(s => s.ScheduleDate == date)
+            ?? throw new NotFoundException("Schedule for this date was not found.");
+
+        existing.Deactivate();
+        await _unitOfWork.DefaultDoctorDateSchedules.UpdateAsync(existing, cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task ApplyDefaultDateSchedulesToAllDoctorsAsync(
+        DateOnly from,
+        DateOnly to,
+        CancellationToken cancellationToken = default)
+    {
+        var defaults = await GetDefaultDateSchedulesAsync(from, to, cancellationToken);
+        await ApplyDefaultSchedulesToAllDoctorsCoreAsync(defaults, cancellationToken);
+    }
+
+    public async Task ApplySelectedDefaultDateSchedulesToAllDoctorsAsync(
+        IReadOnlyList<DateOnly> dates,
+        CancellationToken cancellationToken = default)
+    {
+        if (dates.Count == 0)
+            throw new ValidationException("Select at least one date.");
+
+        var selectedDates = dates.Distinct().ToHashSet();
+        var defaults = (await GetDefaultDateSchedulesAsync(cancellationToken: cancellationToken))
+            .Where(s => selectedDates.Contains(s.Date))
+            .ToList();
+
+        if (defaults.Count == 0)
+            throw new ValidationException("No default date schedules found for the selected dates.");
+
+        await ApplyDefaultSchedulesToAllDoctorsCoreAsync(defaults, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<DoctorDateScheduleResponse>> GetAppliedDateSchedulesAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var doctorIds = (await _unitOfWork.Doctors.GetAllAsync(cancellationToken))
+            .Where(d => d.IsActive)
+            .Select(d => d.Id)
+            .ToHashSet();
+
+        if (doctorIds.Count == 0)
+            return Array.Empty<DoctorDateScheduleResponse>();
+
+        var schedules = (await _unitOfWork.DoctorDateSchedules.GetAllAsync(cancellationToken))
+            .Where(s => s.IsActive && doctorIds.Contains(s.DoctorId))
+            .ToList();
+
+        return schedules
+            .GroupBy(s => s.ScheduleDate)
+            .Where(g => g.Select(x => x.DoctorId).Distinct().Count() == doctorIds.Count)
+            .Where(g => g.All(s =>
+                s.StartTime == g.First().StartTime &&
+                s.EndTime == g.First().EndTime &&
+                s.AppointmentDurationMinutes == g.First().AppointmentDurationMinutes))
+            .OrderBy(g => g.Key)
+            .Select(g => MapDoctorDateSchedule(g.First()))
+            .ToList();
+    }
+
+    public async Task<DoctorDateScheduleResponse> ApplyDateScheduleToAllDoctorsAsync(
+        SetDoctorDateScheduleRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateDateScheduleRequest(request);
+
+        var doctors = (await _unitOfWork.Doctors.GetAllAsync(cancellationToken))
+            .Where(d => d.IsActive)
+            .ToList();
+
+        if (doctors.Count == 0)
+            throw new ValidationException("No active doctors found.");
+
+        DoctorDateScheduleResponse? last = null;
+        foreach (var doctor in doctors)
+            last = await SetDateScheduleAsync(doctor.Id, request, cancellationToken);
+
+        return last!;
+    }
+
+    public async Task RemoveDateScheduleFromAllDoctorsAsync(
+        DateOnly date,
+        CancellationToken cancellationToken = default)
+    {
+        var doctors = (await _unitOfWork.Doctors.GetAllAsync(cancellationToken))
+            .Where(d => d.IsActive)
+            .ToList();
+
+        if (doctors.Count == 0)
+            throw new ValidationException("No active doctors found.");
+
+        var schedules = await _unitOfWork.DoctorDateSchedules.GetAllAsync(cancellationToken);
+        var found = false;
+
+        foreach (var doctor in doctors)
+        {
+            var existing = schedules.FirstOrDefault(s =>
+                s.DoctorId == doctor.Id && s.ScheduleDate == date && s.IsActive);
+            if (existing is null)
+                continue;
+
+            existing.Deactivate();
+            await _unitOfWork.DoctorDateSchedules.UpdateAsync(existing, cancellationToken);
+            found = true;
+        }
+
+        if (!found)
+            throw new NotFoundException("Schedule for this date was not found on any doctor.");
+
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+    }
+
+    private async Task ApplyDefaultSchedulesToAllDoctorsCoreAsync(
+        IReadOnlyList<DoctorDateScheduleResponse> defaults,
+        CancellationToken cancellationToken)
+    {
+        if (defaults.Count == 0)
+            throw new ValidationException("No default date schedules found.");
+
+        var doctors = (await _unitOfWork.Doctors.GetAllAsync(cancellationToken))
+            .Where(d => d.IsActive)
+            .ToList();
+
+        foreach (var doctor in doctors)
+        {
+            foreach (var item in defaults)
+            {
+                await SetDateScheduleAsync(doctor.Id, new SetDoctorDateScheduleRequest(
+                    item.Date, item.StartTime, item.EndTime, item.AppointmentDurationMinutes), cancellationToken);
+            }
+        }
+    }
+
+    public async Task<IReadOnlyList<DoctorDateScheduleResponse>> GetDateSchedulesAsync(
+        Guid doctorId,
+        DateOnly? from = null,
+        DateOnly? to = null,
+        CancellationToken cancellationToken = default)
+    {
+        _ = await _unitOfWork.Doctors.GetByIdAsync(doctorId, cancellationToken)
+            ?? throw new NotFoundException("Doctor not found.");
+
+        if (from.HasValue && to.HasValue && to.Value < from.Value)
+            throw new ValidationException("'to' date must be on or after 'from' date.");
+
+        var schedules = await _unitOfWork.DoctorDateSchedules.GetAllAsync(cancellationToken);
+        return schedules
+            .Where(s => s.DoctorId == doctorId && s.IsActive
+                && (!from.HasValue || s.ScheduleDate >= from.Value)
+                && (!to.HasValue || s.ScheduleDate <= to.Value))
+            .OrderBy(s => s.ScheduleDate)
+            .Select(MapDoctorDateSchedule)
+            .ToList();
+    }
+
+    public async Task<DoctorDateScheduleResponse?> GetDateScheduleForDateAsync(
+        Guid doctorId,
+        DateOnly date,
+        CancellationToken cancellationToken = default)
+    {
+        var schedules = await _unitOfWork.DoctorDateSchedules.GetAllAsync(cancellationToken);
+        var schedule = schedules.FirstOrDefault(s =>
+            s.DoctorId == doctorId && s.ScheduleDate == date && s.IsActive);
+        return schedule is null ? null : MapDoctorDateSchedule(schedule);
+    }
+
+    public async Task<DoctorDateScheduleResponse> SetDateScheduleAsync(
+        Guid doctorId,
+        SetDoctorDateScheduleRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        _ = await _unitOfWork.Doctors.GetByIdAsync(doctorId, cancellationToken)
+            ?? throw new NotFoundException("Doctor not found.");
+
+        ValidateDateScheduleRequest(request);
+
+        var existingSchedulesOnDate = (await _unitOfWork.DoctorDateSchedules.GetAllAsync(cancellationToken))
+        .Where(s => s.DoctorId == doctorId && s.ScheduleDate == request.Date && s.IsActive)
+        .ToList();
+        ValidateOverlap(
+        request.StartTime,
+        request.EndTime,
+        existingSchedulesOnDate.Select(s => s.StartTime),
+        existingSchedulesOnDate.Select(s => s.EndTime));
+
+
+var newSchedule = DoctorDateSchedule.Create(
+        doctorId, request.Date, request.StartTime, request.EndTime, request.AppointmentDurationMinutes);
+    
+    await _unitOfWork.DoctorDateSchedules.AddAsync(newSchedule, cancellationToken);
+    await _unitOfWork.SaveChangesAsync(cancellationToken);
+    
+    return MapDoctorDateSchedule(newSchedule);
+    }
+
+    public async Task RemoveDateScheduleAsync(Guid doctorId, DateOnly date, CancellationToken cancellationToken = default)
+    {
+        _ = await _unitOfWork.Doctors.GetByIdAsync(doctorId, cancellationToken)
+            ?? throw new NotFoundException("Doctor not found.");
+
+        var existing = (await _unitOfWork.DoctorDateSchedules.GetAllAsync(cancellationToken))
+            .FirstOrDefault(s => s.DoctorId == doctorId && s.ScheduleDate == date)
+            ?? throw new NotFoundException("Schedule for this date was not found.");
+
+        existing.Deactivate();
+        await _unitOfWork.DoctorDateSchedules.UpdateAsync(existing, cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
     }
 
     public async Task<DoctorResponse> GetByUserIdAsync(Guid userId, CancellationToken cancellationToken = default)
@@ -151,12 +492,111 @@ public class DoctorService : IDoctorService
             ?? throw new NotFoundException("Department not found.");
     }
 
-    private async Task EnsureEmailUnique(string email, CancellationToken cancellationToken)
+    private async Task ApplyDefaultScheduleToDoctorAsync(Guid doctorId, CancellationToken cancellationToken)
     {
-        var users = await _unitOfWork.Users.GetAllAsync(cancellationToken);
-        if (users.Any(u => u.Email.Equals(email, StringComparison.OrdinalIgnoreCase)))
-            throw new ValidationException("Email is already registered.");
+        var defaultSchedules = await BuildDefaultScheduleRequestAsync(cancellationToken);
+        if (defaultSchedules.Schedules.Count == 0)
+            return;
+
+        await UpsertDoctorSchedulesAsync(doctorId, defaultSchedules.Schedules, cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
     }
+
+    private async Task<SetDoctorScheduleRequest> BuildDefaultScheduleRequestAsync(CancellationToken cancellationToken)
+    {
+        var schedules = await GetDefaultScheduleAsync(cancellationToken);
+        var items = schedules
+            .Select(s => new DoctorScheduleRequest(s.DayOfWeek, s.StartTime, s.EndTime, s.AppointmentDurationMinutes))
+            .ToList();
+        return new SetDoctorScheduleRequest(items);
+    }
+
+    private async Task UpsertDoctorSchedulesAsync(
+        Guid doctorId,
+        IReadOnlyList<DoctorScheduleRequest> schedules,
+        CancellationToken cancellationToken)
+    {
+        var existing = (await _unitOfWork.DoctorSchedules.GetAllAsync(cancellationToken))
+            .Where(s => s.DoctorId == doctorId)
+            .ToList();
+
+        var requestedDays = schedules.Select(s => s.DayOfWeek).ToHashSet();
+
+        foreach (var schedule in existing.Where(s => !requestedDays.Contains(s.DayOfWeek)))
+        {
+            schedule.Deactivate();
+            await _unitOfWork.DoctorSchedules.UpdateAsync(schedule, cancellationToken);
+        }
+
+        foreach (var item in schedules)
+        {
+            ValidateScheduleItem(item);
+
+            var schedule = existing.FirstOrDefault(s => s.DayOfWeek == item.DayOfWeek);
+            if (schedule is not null)
+            {
+                schedule.Update(item.StartTime, item.EndTime, item.AppointmentDurationMinutes);
+                schedule.Activate();
+                await _unitOfWork.DoctorSchedules.UpdateAsync(schedule, cancellationToken);
+            }
+            else
+            {
+                var newSchedule = DoctorSchedule.Create(
+                    doctorId, item.DayOfWeek, item.StartTime, item.EndTime, item.AppointmentDurationMinutes);
+                await _unitOfWork.DoctorSchedules.AddAsync(newSchedule, cancellationToken);
+            }
+        }
+    }
+
+    private static void ValidateScheduleItem(DoctorScheduleRequest item)
+    {
+        if (item.StartTime >= item.EndTime)
+            throw new ValidationException("Start time must be before end time.");
+
+        if (item.AppointmentDurationMinutes is < 10 or > 120)
+            throw new ValidationException("Appointment duration must be between 10 and 120 minutes.");
+    }
+
+    private static void ValidateDateScheduleRequest(SetDoctorDateScheduleRequest request)
+    {
+        if (request.StartTime >= request.EndTime)
+            throw new ValidationException("Start time must be before end time.");
+
+        if (request.AppointmentDurationMinutes is < 10 or > 120)
+            throw new ValidationException("Appointment duration must be between 10 and 120 minutes.");
+
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        if (request.Date < today)
+            throw new ValidationException("Cannot set schedule for a past date.");
+
+        if (request.Date != today)
+            return;
+
+        var now = DateTime.UtcNow.TimeOfDay;
+        if (request.StartTime <= now)
+            throw new ValidationException("Start time cannot be in the past for today.");
+
+        if (request.EndTime <= now)
+            throw new ValidationException("End time cannot be in the past for today.");
+    }
+
+    private async Task ApplyDefaultDateSchedulesToDoctorAsync(Guid doctorId, CancellationToken cancellationToken)
+    {
+        var defaults = await _unitOfWork.DefaultDoctorDateSchedules.GetAllAsync(cancellationToken);
+        foreach (var item in defaults.Where(s => s.IsActive))
+        {
+            await SetDateScheduleAsync(doctorId, new SetDoctorDateScheduleRequest(
+                item.ScheduleDate, item.StartTime, item.EndTime, item.AppointmentDurationMinutes), cancellationToken);
+        }
+    }
+
+    private static DoctorDateScheduleResponse MapDoctorDateSchedule(DoctorDateSchedule schedule) =>
+        new(schedule.Id, schedule.ScheduleDate, schedule.StartTime, schedule.EndTime,
+            schedule.AppointmentDurationMinutes, schedule.IsActive);
+
+    private static DoctorDateScheduleResponse MapDefaultDateSchedule(DefaultDoctorDateSchedule schedule) =>
+        new(schedule.Id, schedule.ScheduleDate, schedule.StartTime, schedule.EndTime,
+            schedule.AppointmentDurationMinutes, schedule.IsActive);
 
     private async Task<DoctorResponse> MapDoctorAsync(Doctor doctor, CancellationToken cancellationToken)
     {
@@ -165,5 +605,121 @@ public class DoctorService : IDoctorService
             doctor.Id, doctor.UserId, doctor.DepartmentId,
             department?.Name ?? string.Empty,
             doctor.FullName, doctor.Specialization, doctor.Phone, doctor.IsActive);
+    }
+
+
+    public async Task AssignSchedulesForPeriodAsync(Guid doctorId, AssignSchedulesForPeriodRequest request, CancellationToken cancellationToken = default)
+    {
+        // 1. التأكد من الدكتور
+        _ = await _unitOfWork.Doctors.GetByIdAsync(doctorId, cancellationToken)
+            ?? throw new NotFoundException("Doctor not found.");
+
+        // 2. حساب تاريخ نهاية الأسبوع برمجياً (بداية الأسبوع + 6 أيام = 7 أيام توتال)
+        DateOnly endDate = request.StartDate.AddDays(6);
+
+        // 3. جلب المواعيد المتسجلة للدكتور في أسبوع البحث عشان نمنع التداخل
+        var allExistingSchedules = await _unitOfWork.DoctorDateSchedules.GetAllAsync(cancellationToken);
+        var doctorDateSchedules = allExistingSchedules
+            .Where(s => s.DoctorId == doctorId &&
+                        s.ScheduleDate >= request.StartDate &&
+                        s.ScheduleDate <= endDate &&
+                        s.IsActive)
+            .ToList();
+
+        // 4. اللف على الـ 7 أيام بتوع الأسبوع يوماً بيوم
+        for (var currentDate = request.StartDate; currentDate <= endDate; currentDate = currentDate.AddDays(1))
+        {
+            // ندور في الإعدادات المبعوتة: هل الدكتور شغال في اليوم ده؟
+            var dayConfig = request.DaysConfiguration.FirstOrDefault(c => c.DayOfWeek == currentDate.DayOfWeek);
+
+            // لو مش شغال اليوم ده (الريسيبشن مبعتوش)، ادخل على اليوم اللي بعده
+            if (dayConfig == null)
+                continue;
+
+            if (dayConfig.StartTime >= dayConfig.EndTime)
+                throw new ValidationException($"Start time must be before end time for {dayConfig.DayOfWeek}.");
+
+            // التحقق من التداخل
+            var sameDaySchedules = doctorDateSchedules.Where(s => s.ScheduleDate == currentDate).ToList();
+
+            ValidateOverlap(
+                dayConfig.StartTime,
+                dayConfig.EndTime,
+                sameDaySchedules.Select(s => s.StartTime),
+                sameDaySchedules.Select(s => s.EndTime)
+            );
+
+            // إنشاء الجدول بالتاريخ الفعلي
+            var newSchedule = DoctorDateSchedule.Create(
+                doctorId,
+                currentDate,
+                dayConfig.StartTime,
+                dayConfig.EndTime,
+                dayConfig.SlotDurationMinutes
+            );
+
+            await _unitOfWork.DoctorDateSchedules.AddAsync(newSchedule, cancellationToken);
+        }
+
+        // 5. حفظ أيام الأسبوع المحددة في الداتابيز
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+    }
+
+
+
+
+    public async Task AddWeeklySchedulesAsync(Guid doctorId, CreateWeeklyScheduleRequest request, CancellationToken cancellationToken = default)
+    {
+        // 1. التأكد إن الدكتور موجود
+        _ = await _unitOfWork.Doctors.GetByIdAsync(doctorId, cancellationToken)
+            ?? throw new NotFoundException("Doctor not found.");
+        if (request.Days == null || request.Days.Count == 0)
+            throw new ValidationException("Please select at least one day.");
+
+        // 2. التأكد إن وقت البداية قبل وقت النهاية
+        if (request.StartTime >= request.EndTime)
+            throw new ValidationException("Start time must be before end time.");
+
+        if (request.SlotDurationMinutes is < 10 or > 120)
+            throw new ValidationException("Appointment duration must be between 10 and 120 minutes.");
+
+        // 3. جلب كل جداول الدكتور الحالية
+        var allExistingSchedules = await _unitOfWork.DoctorSchedules.GetAllAsync(cancellationToken);
+        var doctorSchedules = allExistingSchedules
+            .Where(s => s.DoctorId == doctorId && s.IsActive)
+            .ToList();
+
+        // 4. اللف على كل يوم اختاره اليوزر وإضافته بعد التأكد من عدم التداخل
+        foreach (var day in request.Days)
+        {
+            var sameDaySchedules = doctorSchedules.Where(s => s.DayOfWeek == day).ToList();
+
+            ValidateOverlap(
+                request.StartTime,
+                request.EndTime,
+                sameDaySchedules.Select(s => s.StartTime),
+                sameDaySchedules.Select(s => s.EndTime));
+
+            var newSchedule = DoctorSchedule.Create(
+                doctorId,
+                day,
+                request.StartTime,
+                request.EndTime,
+                request.SlotDurationMinutes);
+
+            await _unitOfWork.DoctorSchedules.AddAsync(newSchedule, cancellationToken);
+        }
+
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+    }
+    private static void ValidateOverlap(TimeSpan newStart, TimeSpan newEnd, IEnumerable<TimeSpan> existingStarts, IEnumerable<TimeSpan> existingEnds)
+    {
+        var existingSchedules = existingStarts.Zip(existingEnds, (start, end) => new { Start = start, End = end });
+
+        bool hasOverlap = existingSchedules.Any(existing =>
+            newStart < existing.End && newEnd > existing.Start);
+
+        if (hasOverlap)
+            throw new ValidationException("The new schedule overlaps with an existing schedule for this day.");
     }
 }

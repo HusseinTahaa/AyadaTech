@@ -31,8 +31,9 @@ public class AuthService : IAuthService
         if (user is null || !_passwordHasher.Verify(request.Password, user.PasswordHash))
             throw new UnauthorizedException("Invalid email or password.");
 
-        var token = _jwtTokenGenerator.GenerateToken(user.Id, user.Email, user.Role.ToString());
-        return new LoginResponse(token, user.Id, user.Email, user.Role);
+        var token = _jwtTokenGenerator.GenerateToken(user.Id, user.Email, user.Role.ToString(), user.MustChangePassword);
+
+        return new LoginResponse(token, user.Id, user.Email, user.Role, user.MustChangePassword);
     }
 
     public async Task<LoginResponse> RegisterAsync(RegisterRequest request, CancellationToken cancellationToken = default)
@@ -45,13 +46,28 @@ public class AuthService : IAuthService
             request.Email,
             _passwordHasher.Hash(request.Password),
             request.Role);
-
+        
         await _unitOfWork.Users.AddAsync(user, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        var token = _jwtTokenGenerator.GenerateToken(user.Id, user.Email, user.Role.ToString());
-        return new LoginResponse(token, user.Id, user.Email, user.Role);
+        var token = _jwtTokenGenerator.GenerateToken(user.Id, user.Email, user.Role.ToString(), user.MustChangePassword);
+
+        return new LoginResponse(token, user.Id, user.Email, user.Role, true);
     }
+
+    public async Task ChangePasswordAsync(ChangePasswordRequest request, CancellationToken cancellationToken = default)
+    {
+        var user = await _unitOfWork.Users.GetByIdAsync(request.UserId, cancellationToken)
+            ?? throw new NotFoundException("User not found.");
+
+        user.CompletePasswordChange(_passwordHasher.Hash(request.NewPassword));
+
+        await _unitOfWork.Users.UpdateAsync(user, cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+    }
+
+
+
 
     public async Task<CurrentUserResponse> GetCurrentUserAsync(Guid userId, CancellationToken cancellationToken = default)
     {
@@ -59,5 +75,20 @@ public class AuthService : IAuthService
             ?? throw new NotFoundException("User not found.");
 
         return new CurrentUserResponse(user.Id, user.Email, user.Role);
+    }
+    public async Task<ResetPasswordResponse> ResetPasswordAsync(Guid userId, CancellationToken cancellationToken = default)
+    {
+        var user = await _unitOfWork.Users.GetByIdAsync(userId, cancellationToken)
+            ?? throw new NotFoundException("User not found.");
+
+      
+        string tempPassword = "12345";
+
+        user.ResetToTemporaryPassword(_passwordHasher.Hash(tempPassword));
+
+        await _unitOfWork.Users.UpdateAsync(user, cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        return new ResetPasswordResponse(tempPassword);
     }
 }

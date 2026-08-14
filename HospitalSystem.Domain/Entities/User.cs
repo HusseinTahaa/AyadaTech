@@ -10,7 +10,7 @@ public class User
     public UserRole Role { get; private set; }
     public bool IsActive { get; private set; }
     public DateTime CreatedAt { get; private set; }
-
+    public bool MustChangePassword { get; private set; }
     public Doctor? Doctor { get; private set; }
     public Patient? Patient { get; private set; }
     public Receptionist? Receptionist { get; private set; }
@@ -26,13 +26,24 @@ public class User
             PasswordHash = passwordHash,
             Role = role,
             IsActive = true,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = DateTime.UtcNow,
+            MustChangePassword = true
         };
     }
-
     public void UpdatePassword(string passwordHash)
     {
         PasswordHash = passwordHash;
+    }
+    public void CompletePasswordChange(string newPasswordHash)
+    {
+        PasswordHash = newPasswordHash;
+        MustChangePassword = false;
+    }
+
+    public void ResetToTemporaryPassword(string tempPasswordHash)
+    {
+        PasswordHash = tempPasswordHash;
+        MustChangePassword = true;
     }
 
     public void Deactivate() => IsActive = false;

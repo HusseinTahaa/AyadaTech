@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi;
 using Serilog;
 using System.Reflection;
-using System.Text.Json.Serialization;
+using System.Text.Json.Serialization;using System.Text.RegularExpressions;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -114,7 +114,7 @@ if (app.Environment.IsDevelopment())
 app.UseHttpsRedirection();
 app.UseCors("ReactDev");
 app.UseAuthentication();
-app.UseAuthorization();
+app.UseAuthorization();app.UseMiddleware<ForcePasswordChangeMiddleware>();
 app.MapControllers();
 
 try
@@ -125,6 +125,7 @@ finally
 {
     if (!app.Environment.IsEnvironment("Testing"))
         Log.CloseAndFlush();
-}
+}
+
 
-public partial class Program { }
+public partial class Program {}

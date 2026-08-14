@@ -30,6 +30,7 @@ public class DatabaseSeeder
         {
             _logger.LogInformation("Database already seeded. Ensuring demo accounts exist.");
             await EnsurePatientLoginAsync(cancellationToken);
+            await EnsureDefaultDoctorScheduleAsync(cancellationToken);
             return;
         }
 
@@ -55,9 +56,19 @@ public class DatabaseSeeder
 
         var workDays = new[]
         {
-            DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday,
-            DayOfWeek.Thursday, DayOfWeek.Friday
+            DayOfWeek.Sunday, DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday,
+            DayOfWeek.Thursday, DayOfWeek.Friday, DayOfWeek.Saturday
         };
+
+        foreach (var day in workDays)
+        {
+            var defaultSchedule = DefaultDoctorSchedule.Create(
+                day,
+                new TimeSpan(9, 0, 0),
+                new TimeSpan(17, 0, 0),
+                30);
+            await _context.DefaultDoctorSchedules.AddAsync(defaultSchedule, cancellationToken);
+        }
 
         foreach (var doctor in new[] { doctor1, doctor2 })
         {
@@ -82,11 +93,33 @@ public class DatabaseSeeder
         await _context.Users.AddAsync(patientUser, cancellationToken);
 
         var patients = new[]
-        {
-            Patient.Create("Alice Johnson", new DateTime(1990, 5, 15), Gender.Female, "555-1001", "alice@email.com", bloodType: "A+", userId: patientUser.Id),
-            Patient.Create("Bob Williams", new DateTime(1985, 8, 22), Gender.Male, "555-1002", "bob@email.com", bloodType: "O+"),
-            Patient.Create("Carol Davis", new DateTime(1978, 12, 3), Gender.Female, "555-1003", bloodType: "B+")
-        };
+    {
+    Patient.Create(
+        fullName: "Alice Johnson",
+        dateOfBirth: new DateTime(1990, 5, 15),
+        gender: Gender.Female,
+        userId: patientUser.Id,
+        phone: "555-1001",
+        email: "alice@email.com",
+        bloodType: "A+"),
+
+    Patient.Create(
+        fullName: "Bob Williams",
+        dateOfBirth: new DateTime(1985, 8, 22),
+        gender: Gender.Male,
+        userId: null,
+        phone: "555-1002",
+        email: "bob@email.com",
+        bloodType: "O+"),
+
+    Patient.Create(
+        fullName: "Carol Davis",
+        dateOfBirth: new DateTime(1978, 12, 3),
+        gender: Gender.Female,
+        userId: null,
+        phone: "555-1003",
+        bloodType: "B+")
+};
         foreach (var patient in patients)
             await _context.Patients.AddAsync(patient, cancellationToken);
 
@@ -127,15 +160,40 @@ public class DatabaseSeeder
         else
         {
             var profile = Patient.Create(
-                "Alice Johnson",
-                new DateTime(1990, 5, 15),
-                Gender.Female,
-                "555-1001",
-                "alice@email.com",
-                bloodType: "A+",
-                userId: patientUser.Id);
+                fullName: "Alice Johnson",
+                dateOfBirth: new DateTime(1990, 5, 15),
+                gender: Gender.Female,
+                userId: patientUser.Id,
+                phone: "555-1001",
+                email: "alice@email.com",
+                bloodType: "A+");
             await _context.Patients.AddAsync(profile, cancellationToken);
             _logger.LogInformation("Created Alice Johnson profile for demo patient user.");
+        }
+
+        await _context.SaveChangesAsync(cancellationToken);
+    }
+
+    private async Task EnsureDefaultDoctorScheduleAsync(CancellationToken cancellationToken)
+    {
+        if (await _context.DefaultDoctorSchedules.AnyAsync(cancellationToken))
+            return;
+
+        _logger.LogInformation("Seeding default doctor schedule.");
+        var workDays = new[]
+        {
+            DayOfWeek.Sunday, DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday,
+            DayOfWeek.Thursday, DayOfWeek.Friday, DayOfWeek.Saturday
+        };
+
+        foreach (var day in workDays)
+        {
+            var defaultSchedule = DefaultDoctorSchedule.Create(
+                day,
+                new TimeSpan(9, 0, 0),
+                new TimeSpan(17, 0, 0),
+                30);
+            await _context.DefaultDoctorSchedules.AddAsync(defaultSchedule, cancellationToken);
         }
 
         await _context.SaveChangesAsync(cancellationToken);

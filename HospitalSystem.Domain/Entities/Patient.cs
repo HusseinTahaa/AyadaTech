@@ -26,12 +26,12 @@ public class Patient
         string fullName,
         DateTime dateOfBirth,
         Gender gender,
+          Guid? userId,
         string phone,
         string? email = null,
         string? address = null,
         string? nationalId = null,
-        string? bloodType = null,
-        Guid? userId = null)
+        string? bloodType = null)
     {
         return new Patient
         {

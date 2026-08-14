@@ -2,7 +2,7 @@ using HospitalSystem.Application.Common;
 using HospitalSystem.Application.DTOs.Patients;
 using HospitalSystem.Application.Interfaces;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc;using System.Text.RegularExpressions;
 
 namespace HospitalSystem.API.Controllers;
 
@@ -43,7 +43,8 @@ public class PatientsController : ApiControllerBase
     public async Task<ActionResult<ApiResponse<PatientResponse>>> Create(
         [FromBody] CreatePatientRequest request,
         CancellationToken cancellationToken)
-    {
+    {
+ 
         var result = await _patientService.CreateAsync(request, cancellationToken);
         return OkResponse(result, "Patient registered.");
     }

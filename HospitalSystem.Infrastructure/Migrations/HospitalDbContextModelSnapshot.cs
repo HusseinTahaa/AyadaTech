@@ -67,7 +67,9 @@ namespace HospitalSystem.Infrastructure.Migrations
 
                     b.HasIndex("PatientId");
 
-                    b.HasIndex("DoctorId", "AppointmentDate", "StartTime");
+                    b.HasIndex("DoctorId", "AppointmentDate", "StartTime")
+                        .IsUnique()
+                        .HasDatabaseName("IX_Appointments_Doctor_Date_Time");
 
                     b.ToTable("Appointments", (string)null);
                 });
@@ -111,6 +113,64 @@ namespace HospitalSystem.Infrastructure.Migrations
                     b.HasIndex("PatientId");
 
                     b.ToTable("Consultations", (string)null);
+                });
+
+            modelBuilder.Entity("HospitalSystem.Domain.Entities.DefaultDoctorDateSchedule", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("AppointmentDurationMinutes")
+                        .HasColumnType("int");
+
+                    b.Property<TimeSpan>("EndTime")
+                        .HasColumnType("time");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<DateOnly>("ScheduleDate")
+                        .HasColumnType("date");
+
+                    b.Property<TimeSpan>("StartTime")
+                        .HasColumnType("time");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ScheduleDate")
+                        .IsUnique();
+
+                    b.ToTable("DefaultDoctorDateSchedules", (string)null);
+                });
+
+            modelBuilder.Entity("HospitalSystem.Domain.Entities.DefaultDoctorSchedule", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("AppointmentDurationMinutes")
+                        .HasColumnType("int");
+
+                    b.Property<int>("DayOfWeek")
+                        .HasColumnType("int");
+
+                    b.Property<TimeSpan>("EndTime")
+                        .HasColumnType("time");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<TimeSpan>("StartTime")
+                        .HasColumnType("time");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DayOfWeek")
+                        .IsUnique();
+
+                    b.ToTable("DefaultDoctorSchedules", (string)null);
                 });
 
             modelBuilder.Entity("HospitalSystem.Domain.Entities.Department", b =>
@@ -173,6 +233,38 @@ namespace HospitalSystem.Infrastructure.Migrations
                         .IsUnique();
 
                     b.ToTable("Doctors", (string)null);
+                });
+
+            modelBuilder.Entity("HospitalSystem.Domain.Entities.DoctorDateSchedule", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("AppointmentDurationMinutes")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("DoctorId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<TimeSpan>("EndTime")
+                        .HasColumnType("time");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<DateOnly>("ScheduleDate")
+                        .HasColumnType("date");
+
+                    b.Property<TimeSpan>("StartTime")
+                        .HasColumnType("time");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DoctorId", "ScheduleDate")
+                        .IsUnique();
+
+                    b.ToTable("DoctorDateSchedules", (string)null);
                 });
 
             modelBuilder.Entity("HospitalSystem.Domain.Entities.DoctorSchedule", b =>
@@ -348,6 +440,9 @@ namespace HospitalSystem.Infrastructure.Migrations
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("MustChangePassword")
+                        .HasColumnType("bit");
+
                     b.Property<string>("PasswordHash")
                         .IsRequired()
                         .HasMaxLength(512)
@@ -436,6 +531,17 @@ namespace HospitalSystem.Infrastructure.Migrations
                     b.Navigation("Department");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("HospitalSystem.Domain.Entities.DoctorDateSchedule", b =>
+                {
+                    b.HasOne("HospitalSystem.Domain.Entities.Doctor", "Doctor")
+                        .WithMany()
+                        .HasForeignKey("DoctorId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Doctor");
                 });
 
             modelBuilder.Entity("HospitalSystem.Domain.Entities.DoctorSchedule", b =>

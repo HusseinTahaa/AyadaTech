@@ -21,7 +21,7 @@ public class Appointment
     public User? CreatedByReceptionist { get; private set; }
     public Consultation? Consultation { get; private set; }
 
-    private Appointment() { }
+    public Appointment() { }
 
     public static Appointment Create(
         Guid patientId,

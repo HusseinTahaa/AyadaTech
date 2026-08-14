@@ -1,17 +1,59 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace HospitalSystem.Application.DTOs.Doctors;
 
+public record CreateWeeklyScheduleRequest(
+    List<DayOfWeek> Days,
+    TimeSpan StartTime,
+    TimeSpan EndTime,
+    int SlotDurationMinutes
+);
+
+public record AssignSchedulesForPeriodRequest(
+    DateOnly StartDate, 
+    List<WeeklyDayTimeConfig> DaysConfiguration
+);
+
+
+public record WeeklyDayTimeConfig(
+    DayOfWeek DayOfWeek,
+    TimeSpan StartTime,
+    TimeSpan EndTime,
+    int SlotDurationMinutes
+);
+
+
+
+
 public record CreateDoctorRequest(
+    [Required]
+   [EmailAddress(ErrorMessage = "Invalid email format.")]
     string Email,
-    string Password,
+    [Required]
     Guid DepartmentId,
+     [Required(ErrorMessage = "Full Name is required.")]
+    [RegularExpression(@"^[\u0600-\u06FFa-zA-Z\s]+$", ErrorMessage = "Full Name cannot contain numbers or special characters.")]
+    [StringLength(100)]
     string FullName,
+      [Required(ErrorMessage = "Specialization is required.")]
+    [RegularExpression(@"^[\u0600-\u06FFa-zA-Z\s]+$", ErrorMessage = "Full Name cannot contain numbers or special characters.")]
+    [StringLength(100)]
     string Specialization,
-    string? Phone);
+    [Required(ErrorMessage = "Phone number is required.")]
+    [RegularExpression(@"^01[0125][0-9]{8}$", ErrorMessage = "Phone number must be exactly 11 digits and start with 010, 011, 012, or 015.")]
+    string Phone);
 
 public record UpdateDoctorRequest(
+    [Required]
     Guid DepartmentId,
+  [Required(ErrorMessage = "Full Name is required.")]
+    [RegularExpression(@"^[\u0600-\u06FFa-zA-Z\s]+$", ErrorMessage = "Full Name cannot contain numbers or special characters.")]
+    [StringLength(100)]
     string FullName,
-    string Specialization,
+      [Required(ErrorMessage = "Specialization is required.")]
+    [RegularExpression(@"^[\u0600-\u06FFa-zA-Z\s]+$", ErrorMessage = "Full Name cannot contain numbers or special characters.")]
+    [StringLength(100)]
+    string Specialization, [RegularExpression(@"^01[0125][0-9]{8}$", ErrorMessage = "Phone number must be exactly 11 digits and start with 010, 011, 012, or 015.")]
     string? Phone);
 
 public record DoctorResponse(
@@ -39,3 +81,19 @@ public record DoctorScheduleResponse(
     TimeSpan EndTime,
     int AppointmentDurationMinutes,
     bool IsActive);
+
+public record SetDoctorDateScheduleRequest(
+    DateOnly Date,
+    TimeSpan StartTime,
+    TimeSpan EndTime,
+    int AppointmentDurationMinutes);
+
+public record DoctorDateScheduleResponse(
+    Guid Id,
+    DateOnly Date,
+    TimeSpan StartTime,
+    TimeSpan EndTime,
+    int AppointmentDurationMinutes,
+    bool IsActive);
+
+public record ApplyDefaultDateSchedulesRequest(IReadOnlyList<DateOnly> Dates);
